@@ -5,6 +5,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:breakfast_buddy/Shared/login_screen.dart';
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
 import 'package:breakfast_buddy/features/auth/services/user_service.dart';
+import 'package:breakfast_buddy/core/services/rating_service.dart';
+import 'package:breakfast_buddy/core/services/recommendation_stats_service.dart';
 import 'package:breakfast_buddy/core/services/seed_service.dart';
 import 'package:breakfast_buddy/widgets/loading_widget.dart';
 
@@ -25,6 +27,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
   bool _isLoading = true;
   bool _isSeeding = false;
   bool _isSeedingOrders = false;
+  bool _isRebuildingStats = false;
 
   @override
   void initState() {
@@ -149,6 +152,65 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
         });
       }
     }
+  }
+
+  // Rebuilds the one document the "goes well with" rows read, so clients
+  // never have to read the orders collection themselves.
+  Future<void> _rebuildRecommendationStats() async {
+    if (_isRebuildingStats) return;
+
+    setState(() {
+      _isRebuildingStats = true;
+    });
+
+    try {
+      final stats = await RecommendationStatsService().rebuild();
+
+      // The rating averages are a second, independent number: a failure
+      // there must not hide the pairs that were just written.
+      var rated = 0;
+
+      try {
+        rated = await RatingService().rebuildProductRatings();
+      } catch (_) {
+        rated = -1;
+      }
+
+      if (!mounted) return;
+
+      final pairs = stats.isEmpty
+          ? 'no pairs yet (the orders do not overlap enough)'
+          : '${stats.byItem.length} products have pairs';
+      final ratings = rated < 0
+          ? 'the ratings could not be read'
+          : '$rated products re-rated';
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Rebuilt from ${stats.orderCount} orders: $pairs, $ratings.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not write the stats document. Check the Firestore rules.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      _isRebuildingStats = false;
+    });
   }
 
   // Adds a few demo orders so the smart combos have data to learn from.
@@ -495,6 +557,61 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                         )
                       : const Icon(
                           Icons.download_outlined,
+                          size: 19,
+                          color: AppColors.secondaryText,
+                        ),
+                ),
+              ),
+
+              const SizedBox(height: 11),
+
+              Container(
+                decoration: BoxDecoration(
+                  color: AppColors.white,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AppColors.creamBorder),
+                ),
+                child: ListTile(
+                  onTap: _rebuildRecommendationStats,
+                  leading: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: AppColors.peach,
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    child: const Icon(
+                      Icons.auto_awesome,
+                      color: AppColors.primaryBrown,
+                      size: 21,
+                    ),
+                  ),
+                  title: Text(
+                    'Rebuild recommendations',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.darkText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Recomputes what goes together from the orders',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 11,
+                      color: AppColors.secondaryText,
+                    ),
+                  ),
+                  trailing: _isRebuildingStats
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.orange,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.refresh,
                           size: 19,
                           color: AppColors.secondaryText,
                         ),

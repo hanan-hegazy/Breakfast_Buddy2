@@ -3,9 +3,13 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
+import 'package:breakfast_buddy/core/services/rec_event_service.dart';
+import 'package:breakfast_buddy/models/product_model.dart';
 import 'package:breakfast_buddy/providers/cart_provider.dart';
+import 'package:breakfast_buddy/User_pages/product_details_screen.dart';
 import 'package:breakfast_buddy/User_pages/review_order_screen.dart';
 import 'package:breakfast_buddy/widgets/app_image.dart';
+import 'package:breakfast_buddy/widgets/goes_well_with.dart';
 
 class CartScreen extends StatelessWidget {
   const CartScreen({super.key});
@@ -244,11 +248,57 @@ class CartScreen extends StatelessWidget {
           const SizedBox(height: 20),
           ...items.map((item) => _buildCartItem(context, provider, item)),
           const SizedBox(height: 12),
+          GoesWellWith(
+            productIds: items.map((item) => item.product.id).toList(),
+            surface: RecEventService.surfaceCart,
+            title: 'Complete your breakfast',
+            subtitle: 'Usually ordered with what is in your cart',
+            onOpenProduct: (product) {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ProductDetailsScreen(product: product),
+                ),
+              );
+            },
+            onAddToCart: (product) {
+              _addSuggestion(context, provider, product);
+            },
+          ),
           _buildOrderSummary(provider),
           const SizedBox(height: 20),
         ],
       ),
     );
+  }
+
+  Future<void> _addSuggestion(
+    BuildContext context,
+    CartProvider provider,
+    ProductModel product,
+  ) async {
+    try {
+      await provider.addToCart(product);
+
+      if (!context.mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${product.name} added to cart'),
+          duration: const Duration(milliseconds: 800),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Widget _buildCartItem(

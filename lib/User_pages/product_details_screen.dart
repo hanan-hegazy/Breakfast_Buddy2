@@ -6,7 +6,9 @@ import 'package:breakfast_buddy/core/constants/app_colors.dart';
 import 'package:breakfast_buddy/models/product_model.dart';
 import 'package:breakfast_buddy/providers/cart_provider.dart';
 import 'package:breakfast_buddy/User_pages/cart_screen.dart';
+import 'package:breakfast_buddy/core/services/rec_event_service.dart';
 import 'package:breakfast_buddy/widgets/app_image.dart';
+import 'package:breakfast_buddy/widgets/goes_well_with.dart';
 
 class ProductDetailsScreen extends StatefulWidget {
   final ProductModel product;
@@ -393,10 +395,49 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                 ],
               ),
             ),
+
+            GoesWellWith(
+              productIds: <String>[product.id],
+              surface: RecEventService.surfaceProduct,
+              onOpenProduct: _openProductDetails,
+              onAddToCart: _addSuggestionToCart,
+            ),
           ],
         ),
       ),
     );
+  }
+
+  void _openProductDetails(ProductModel product) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ProductDetailsScreen(product: product)),
+    );
+  }
+
+  Future<void> _addSuggestionToCart(ProductModel product) async {
+    try {
+      await context.read<CartProvider>().addToCart(product);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${product.name} added to cart'),
+          duration: const Duration(milliseconds: 800),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Widget _quantityButton({
