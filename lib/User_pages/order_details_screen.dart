@@ -5,6 +5,7 @@ import 'package:breakfast_buddy/core/constants/app_colors.dart';
 import 'package:breakfast_buddy/models/order_model.dart';
 import 'package:breakfast_buddy/widgets/checkout/checkout_section_title.dart';
 import 'package:breakfast_buddy/widgets/app_image.dart';
+import 'package:breakfast_buddy/widgets/order_rating_section.dart';
 import 'package:breakfast_buddy/widgets/status_badge.dart';
 
 class OrderDetailsScreen extends StatelessWidget {
@@ -175,6 +176,8 @@ class OrderDetailsScreen extends StatelessWidget {
                 ),
               );
             }),
+
+            OrderRatingSection(order: order),
 
             const SizedBox(height: 14),
             const CheckoutSectionTitle(title: 'Delivery details'),
