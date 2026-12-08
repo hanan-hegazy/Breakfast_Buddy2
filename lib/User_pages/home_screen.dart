@@ -13,6 +13,7 @@ import 'package:breakfast_buddy/providers/cart_provider.dart';
 
 import 'package:breakfast_buddy/widgets/app_image.dart';
 import 'package:breakfast_buddy/widgets/product_card.dart';
+import 'package:breakfast_buddy/widgets/recommendation_rail.dart';
 
 import 'package:breakfast_buddy/User_pages/categories_screen.dart';
 import 'package:breakfast_buddy/User_pages/products_screen.dart';
@@ -105,7 +106,14 @@ class _HomeScreenState extends State<HomeScreen> {
               _buildFeaturedBanner(context),
               _buildCategories(context),
               _buildPopularProducts(context),
-              _buildRecommendations(),
+              RecommendationRail(
+                onOpenProduct: (product) {
+                  _openProductDetails(context, product);
+                },
+                onAddToCart: (product) {
+                  _addProductToCart(context, product);
+                },
+              ),
             ],
           ),
         ),
@@ -738,55 +746,6 @@ class _HomeScreenState extends State<HomeScreen> {
           },
         ),
       ],
-    );
-  }
-
-  // Recommendations placeholder
-  Widget _buildRecommendations() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 22, 20, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'You Might Love',
-            style: GoogleFonts.outfit(
-              fontSize: 21,
-              fontWeight: FontWeight.bold,
-              color: AppColors.primaryBrown,
-            ),
-          ),
-
-          const SizedBox(height: 4),
-
-          Text(
-            'Your personalized breakfast picks',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 12,
-              color: AppColors.secondaryText,
-            ),
-          ),
-
-          const SizedBox(height: 14),
-
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: AppColors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.inputBorder),
-            ),
-            child: Text(
-              'Personalized recommendations will appear here.',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 12,
-                color: AppColors.secondaryText,
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
