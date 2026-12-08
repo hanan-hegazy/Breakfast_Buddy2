@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:breakfast_buddy/core/services/order_training_data.dart';
+import 'package:breakfast_buddy/core/services/rail_experiment.dart';
 import 'package:breakfast_buddy/core/services/recommendation_scorer.dart';
 import 'package:breakfast_buddy/models/product_model.dart';
 
@@ -34,11 +35,16 @@ class PersonalRecommendations {
 
   final Set<String> selectedSubCategories;
 
+  /// Which arm of the A/B test this customer is in: "personalized" or
+  /// "popularity". Recorded with every event so the two can be compared.
+  final String bucket;
+
   const PersonalRecommendations({
     required this.items,
     required this.isColdStart,
     required this.subCategoryOptions,
     required this.selectedSubCategories,
+    this.bucket = RailExperiment.personalized,
   });
 
   static const PersonalRecommendations empty = PersonalRecommendations(
@@ -79,7 +85,9 @@ class PersonalRecommendationService {
     if (available.isEmpty) return PersonalRecommendations.empty;
 
     final training = await _trainingLoader.load();
-    final signals = await _loadUserSignals(_auth.currentUser?.uid, available);
+    final userId = _auth.currentUser?.uid;
+    final bucket = RailExperiment.bucketFor(userId);
+    final signals = await _loadUserSignals(userId, available);
 
     final coOccurrence = <String, double>{};
     training.suggestionsFor(cartProductIds).forEach((id, value) {
@@ -115,6 +123,7 @@ class PersonalRecommendationService {
         now: DateTime.now(),
         limit: limit,
         maxPerSubCategory: maxPerSubCategory,
+        forcePopularity: !RailExperiment.isPersonalized(bucket),
       ),
     );
 
@@ -143,6 +152,7 @@ class PersonalRecommendationService {
       isColdStart: result.isColdStart,
       subCategoryOptions: _subCategoryOptions(available),
       selectedSubCategories: signals.preferredSubCategories,
+      bucket: bucket,
     );
   }
 

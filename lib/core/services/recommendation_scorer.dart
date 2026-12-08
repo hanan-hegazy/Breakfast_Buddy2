@@ -51,6 +51,10 @@ class RecommendationInputs {
   final int limit;
   final int maxPerSubCategory;
 
+  /// True for the control arm of the A/B test: rank by popularity only, so
+  /// the personalized rail can be compared against plain popularity.
+  final bool forcePopularity;
+
   const RecommendationInputs({
     required this.candidates,
     required this.cartIds,
@@ -64,6 +68,7 @@ class RecommendationInputs {
     required this.now,
     this.limit = 6,
     this.maxPerSubCategory = 2,
+    this.forcePopularity = false,
   });
 }
 
@@ -129,6 +134,8 @@ class RecommendationScorer {
         inputs.plannerCounts.isEmpty &&
         inputs.cartIds.isEmpty;
 
+    final popularityOnly = isColdStart || inputs.forcePopularity;
+
     final ownMax = _maxValue(
       candidates.map((c) => (inputs.ownOrderCounts[c.id] ?? 0).toDouble()),
     );
@@ -174,9 +181,10 @@ class RecommendationScorer {
           plannerWeight * planner +
           popularityWeight * popularity;
 
-      if (isColdStart) {
-        // Nothing is known about this customer yet: what is popular
-        // leads, and the kinds they picked come first.
+      if (popularityOnly) {
+        // Either nothing is known about this customer yet, or they are in
+        // the control arm: what is popular leads, and the kinds they
+        // picked come first.
         score = 0.5 * preferred + 0.5 * popularity;
       }
 
@@ -195,7 +203,7 @@ class RecommendationScorer {
           id: candidate.id,
           score: score,
           reason: _reasonFor(
-            isColdStart: isColdStart,
+            isColdStart: popularityOnly,
             own: own,
             coOccurrence: coOccurrence,
             favorite: favorite,

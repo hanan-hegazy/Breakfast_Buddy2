@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -6,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
 import 'package:breakfast_buddy/core/services/personal_recommendation_service.dart';
 import 'package:breakfast_buddy/core/services/product_service.dart';
+import 'package:breakfast_buddy/core/services/rec_event_service.dart';
 import 'package:breakfast_buddy/models/product_model.dart';
 import 'package:breakfast_buddy/providers/cart_provider.dart';
 import 'package:breakfast_buddy/widgets/product_card.dart';
@@ -35,12 +38,14 @@ class _RecommendationRailState extends State<RecommendationRail> {
   final ProductService _productService = const ProductService();
   final PersonalRecommendationService _recommendationService =
       PersonalRecommendationService();
+  final RecEventService _events = RecEventService();
 
   CartProvider? _cart;
   Set<String> _cartIds = <String>{};
   Future<PersonalRecommendations>? _future;
   bool _started = false;
   bool _savingPreferences = false;
+  String? _loggedImpression;
 
   @override
   void didChangeDependencies() {
@@ -96,6 +101,25 @@ class _RecommendationRailState extends State<RecommendationRail> {
     }
   }
 
+  // One impression per set of picks, so a rebuild of the same rail is not
+  // counted as a second look.
+  void _logImpression(PersonalRecommendations data) {
+    final key =
+        '${data.bucket}|${data.items.map((item) => item.product.id).join(',')}';
+
+    if (key == _loggedImpression) return;
+
+    _loggedImpression = key;
+
+    unawaited(
+      _events.logImpression(
+        surface: RecEventService.surfaceHomeRail,
+        itemIds: data.items.map((item) => item.product.id).toList(),
+        bucket: data.bucket,
+      ),
+    );
+  }
+
   Future<void> _toggleSubCategory(String subCategory, Set<String> current) async {
     final next = <String>{...current};
 
@@ -146,11 +170,32 @@ class _RecommendationRailState extends State<RecommendationRail> {
           return const SizedBox.shrink();
         }
 
+        _logImpression(data);
+
         return RecommendationRailView(
           data: data,
           isSavingPreferences: _savingPreferences,
-          onOpenProduct: widget.onOpenProduct,
-          onAddToCart: widget.onAddToCart,
+          onOpenProduct: (product) {
+            unawaited(
+              _events.logClick(
+                surface: RecEventService.surfaceHomeRail,
+                itemId: product.id,
+                bucket: data.bucket,
+              ),
+            );
+            widget.onOpenProduct(product);
+          },
+          onAddToCart: (product) {
+            unawaited(
+              _events.logClick(
+                surface: RecEventService.surfaceHomeRail,
+                itemId: product.id,
+                bucket: data.bucket,
+                event: RecEventService.eventAddToCart,
+              ),
+            );
+            widget.onAddToCart(product);
+          },
           onToggleSubCategory: (subCategory) {
             _toggleSubCategory(subCategory, data.selectedSubCategories);
           },
