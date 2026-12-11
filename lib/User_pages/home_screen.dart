@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
 import 'package:breakfast_buddy/core/services/category_service.dart';
@@ -48,6 +50,57 @@ class _HomeScreenState extends State<HomeScreen> {
         content: Text(message),
         duration: const Duration(milliseconds: 800),
         behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  // Get the current user's name.
+  Widget _buildUserGreeting() {
+    final user = FirebaseAuth.instance.currentUser;
+
+    if (user == null) {
+      return _greetingText('there');
+    }
+
+    final fallbackName = user.displayName?.trim().isNotEmpty == true
+        ? user.displayName!.trim()
+        : (user.email?.split('@').first ?? 'there');
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .snapshots(),
+      builder: (context, snapshot) {
+        String userName = fallbackName;
+
+        if (snapshot.hasData && snapshot.data!.exists) {
+          final data = snapshot.data!.data();
+
+          if (data != null) {
+            final firestoreName =
+                data['name'] ?? data['fullName'] ?? data['username'];
+
+            if (firestoreName is String && firestoreName.trim().isNotEmpty) {
+              userName = firestoreName.trim();
+            }
+          }
+        }
+
+        return _greetingText(userName);
+      },
+    );
+  }
+
+  Widget _greetingText(String userName) {
+    return Text(
+      'Good morning, $userName!',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: GoogleFonts.outfit(
+        fontSize: 19,
+        fontWeight: FontWeight.bold,
+        color: AppColors.primaryBrown,
       ),
     );
   }
@@ -148,14 +201,8 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Good morning, Sarah!',
-                  style: GoogleFonts.outfit(
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.primaryBrown,
-                  ),
-                ),
+                _buildUserGreeting(),
+
                 Text(
                   "What's on your breakfast table?",
                   style: GoogleFonts.plusJakartaSans(
