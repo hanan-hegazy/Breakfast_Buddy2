@@ -122,6 +122,91 @@ class OrderTrainingData {
     );
   }
 
+  /// Builds the same data from the aggregate document the admin rebuild
+  /// saves as `stats/order_signals`.
+  ///
+  /// That document holds only product ids, order dates and product names,
+  /// never a customer, so a customer device can learn from every order
+  /// without being allowed to read the orders collection itself.
+  factory OrderTrainingData.fromAggregateMap(Map<String, dynamic> map) {
+    final transactions = <Set<String>>[];
+    final orderDates = <DateTime?>[];
+    final itemCounts = <String, int>{};
+    final pairCounts = <String, Map<String, int>>{};
+
+    final rawOrders = (map['orders'] as List<dynamic>?) ?? const <dynamic>[];
+
+    for (final rawOrder in rawOrders) {
+      if (rawOrder is! Map) continue;
+
+      final items = <String>{};
+
+      for (final rawId in (rawOrder['items'] as List<dynamic>?) ?? const <dynamic>[]) {
+        final id = rawId.toString().trim();
+
+        if (id.isNotEmpty) items.add(id);
+      }
+
+      if (items.isEmpty) continue;
+
+      transactions.add(items);
+
+      final at = rawOrder['at'];
+
+      orderDates.add(at is String ? DateTime.tryParse(at) : null);
+
+      final sorted = items.toList()..sort();
+
+      for (final id in sorted) {
+        itemCounts[id] = (itemCounts[id] ?? 0) + 1;
+      }
+
+      for (var i = 0; i < sorted.length; i++) {
+        for (var j = i + 1; j < sorted.length; j++) {
+          final row = pairCounts.putIfAbsent(sorted[i], () => <String, int>{});
+
+          row[sorted[j]] = (row[sorted[j]] ?? 0) + 1;
+        }
+      }
+    }
+
+    final productNames = <String, String>{};
+
+    final rawNames = (map['productNames'] as Map<dynamic, dynamic>?) ?? const {};
+
+    rawNames.forEach((key, value) {
+      final id = key.toString();
+      final name = value.toString();
+
+      if (id.isNotEmpty && name.isNotEmpty) productNames[id] = name;
+    });
+
+    return OrderTrainingData(
+      orderCount: transactions.length,
+      transactions: transactions,
+      orderDates: orderDates,
+      itemCounts: itemCounts,
+      pairCounts: pairCounts,
+      productNames: productNames,
+    );
+  }
+
+  /// The aggregate document form: product ids and dates only, so it can be
+  /// handed to every customer device without exposing a single order.
+  Map<String, dynamic> toAggregateMap() {
+    return <String, dynamic>{
+      'orderCount': transactions.length,
+      'orders': <Map<String, dynamic>>[
+        for (var i = 0; i < transactions.length; i++)
+          <String, dynamic>{
+            'items': transactions[i].toList()..sort(),
+            'at': orderDates[i]?.toUtc().toIso8601String(),
+          },
+      ],
+      'productNames': productNames,
+    };
+  }
+
   /// How many orders contain both products.
   int pairCount(String firstId, String secondId) {
     if (firstId == secondId) return itemCounts[firstId] ?? 0;
@@ -225,7 +310,48 @@ class OrderTrainingDataLoader {
     return future;
   }
 
+  /// The document the admin rebuild writes. Every customer device reads
+  /// this instead of the orders collection, which the rules keep private.
+  static const String collection = 'stats';
+  static const String document = 'order_signals';
+
   Future<OrderTrainingData> _read() async {
+    try {
+      // The aggregate document first: it is small, holds no customer data,
+      // and is the only thing a customer is allowed to read.
+      final snapshot = await FirebaseFirestore.instance
+          .collection(collection)
+          .doc(document)
+          .get();
+
+      final aggregate = snapshot.data();
+
+      if (aggregate != null) {
+        final data = OrderTrainingData.fromAggregateMap(aggregate);
+
+        if (data.orderCount > 0) {
+          _cached = data;
+          _cachedAt = DateTime.now();
+
+          return data;
+        }
+      }
+
+      // Nothing rebuilt yet (a fresh project, or the admin is signed in):
+      // fall back to the orders themselves, which only an admin may read.
+      return await loadFromOrders();
+    } catch (_) {
+      // Offline, or the rules do not allow it: keep what we already have
+      // instead of breaking the screen.
+      return _cached ?? OrderTrainingData.empty;
+    } finally {
+      _inFlight = null;
+    }
+  }
+
+  /// Reads the orders collection directly. Admin only under the rules, and
+  /// the path the rebuild uses so it never learns from its own old output.
+  Future<OrderTrainingData> loadFromOrders() async {
     try {
       // Newest first. A plain limit() returns the documents in id order,
       // which is not the recent behaviour we want to learn from.
@@ -242,11 +368,7 @@ class OrderTrainingDataLoader {
 
       return data;
     } catch (_) {
-      // Offline, or the rules do not allow reading every order: keep what
-      // we already have instead of breaking the screen.
       return _cached ?? OrderTrainingData.empty;
-    } finally {
-      _inFlight = null;
     }
   }
 }

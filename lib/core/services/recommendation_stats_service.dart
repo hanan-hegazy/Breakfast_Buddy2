@@ -14,6 +14,11 @@ class RecommendationStatsService {
 
   static const String collection = 'stats';
   static const String document = 'item_pairs';
+
+  /// The aggregate the customer devices read: every order reduced to
+  /// product ids and dates, so no order document has to be readable by a
+  /// customer.
+  static const String signalsDocument = 'order_signals';
   static const int minCount = 2;
   static const Duration _cacheLifetime = Duration(minutes: 10);
 
@@ -72,9 +77,7 @@ class RecommendationStatsService {
   /// Rebuilds the document from the current training data. Throws when the
   /// write is refused, so the admin screen can say what happened.
   Future<ItemPairStats> rebuild() async {
-    final training = await OrderTrainingDataLoader.instance.load(
-      forceRefresh: true,
-    );
+    final training = await OrderTrainingDataLoader.instance.loadFromOrders();
 
     final stats = ItemPairStats.buildFromTransactions(
       training.transactions,
@@ -83,6 +86,16 @@ class RecommendationStatsService {
     );
 
     await _statsDocument.set(stats.toMap());
+
+    // The same training data, minus anything about a customer, so the rail
+    // can score for everyone without reading the orders collection.
+    await _firestore
+        .collection(collection)
+        .doc(signalsDocument)
+        .set(<String, dynamic>{
+      ...training.toAggregateMap(),
+      'generatedAt': FieldValue.serverTimestamp(),
+    });
 
     _cached = stats;
     _cachedAt = DateTime.now();
