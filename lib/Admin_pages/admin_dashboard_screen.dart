@@ -9,9 +9,9 @@ import 'package:breakfast_buddy/models/order_model.dart';
 import 'package:breakfast_buddy/models/product_model.dart';
 import 'package:breakfast_buddy/widgets/loading_widget.dart';
 import 'package:breakfast_buddy/widgets/order_card.dart';
+import 'package:breakfast_buddy/Admin_pages/power_bi_dashboard_screen.dart';
 
 import 'admin_order_details_screen.dart';
-import 'admin_analytics_screen.dart';
 
 class AdminDashboardScreen extends StatelessWidget {
   const AdminDashboardScreen({super.key});
@@ -75,7 +75,7 @@ class AdminDashboardScreen extends StatelessWidget {
       onTap: () {
         Navigator.push(
           context,
-          MaterialPageRoute(builder: (_) => const AdminAnalyticsScreen()),
+          MaterialPageRoute(builder: (_) => const PowerBIDashboardScreen()),
         );
       },
       borderRadius: BorderRadius.circular(20),
@@ -255,6 +255,7 @@ class AdminDashboardScreen extends StatelessWidget {
                     stream: productService.getAllProductsForAdmin(),
                     builder: (context, productsSnapshot) {
                       final products = productsSnapshot.data ?? [];
+
                       final unavailable = products.where((product) {
                         return !product.isAvailable;
                       }).length;

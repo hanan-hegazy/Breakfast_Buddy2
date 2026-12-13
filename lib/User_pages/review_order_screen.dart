@@ -1,7 +1,13 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
 import 'package:breakfast_buddy/core/services/order_service.dart';
@@ -28,8 +34,10 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
   final UserService _userService = UserService();
   final OrderService _orderService = OrderService();
 
-  String _customerName = '';
+  static const String _apiBaseUrl =
+      'https://backspace-survive-squeegee.ngrok-free.dev';
 
+  String _customerName = '';
   String _selectedPaymentMethod = 'Cash on Delivery';
 
   bool _isLoadingProfile = true;
@@ -48,7 +56,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
     super.dispose();
   }
 
-  // Load customer profile from Firebase.
+  // Load customer profile.
   Future<void> _loadUserProfile() async {
     final user = FirebaseAuth.instance.currentUser;
 
@@ -88,31 +96,10 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
   Future<void> _placeOrder() async {
     if (_isPlacingOrder) return;
 
-    if (!_formKey.currentState!.validate()) {
-      return;
-    }
-
-    // Online payment will be enabled after Paymob integration.
-    if (_selectedPaymentMethod != 'Cash on Delivery') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '$_selectedPaymentMethod payment is not connected yet.',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-
-      return;
-    }
+    if (!_formKey.currentState!.validate()) return;
 
     if (_customerName.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Customer name is missing. Please check your profile.'),
-        ),
-      );
-
+      _showMessage('Customer name is missing. Please check your profile.');
       return;
     }
 
@@ -120,22 +107,22 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
     final items = cartProvider.items.values.toList();
 
     if (items.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Your breakfast bag is empty.')),
-      );
-
+      _showMessage('Your breakfast bag is empty.');
       return;
     }
 
     final user = FirebaseAuth.instance.currentUser;
 
     if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please login before placing your order.'),
-        ),
-      );
+      _showMessage('Please login before placing your order.');
+      return;
+    }
 
+    if (_selectedPaymentMethod == 'Card' &&
+        (user.email == null || user.email!.isEmpty)) {
+      _showMessage(
+        'Your account email is missing. Please update your profile.',
+      );
       return;
     }
 
@@ -144,7 +131,6 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
     });
 
     try {
-      // Save delivery details in the user's profile.
       await _userService.updateDeliveryDetails(
         uid: user.uid,
         phone: _phoneController.text.trim(),
@@ -153,37 +139,28 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
 
       // Create order in Firestore.
       final orderId = await _orderService.placeOrder(
-        customerName: _customerName,
+        customerName: _customerName.trim(),
         phone: _phoneController.text.trim(),
         address: _addressController.text.trim(),
         items: items,
         totalPrice: cartProvider.totalPrice,
+        paymentMethod: _selectedPaymentMethod,
       );
 
       if (!mounted) return;
 
-      // Clear cart after successful order creation.
-      try {
-        await cartProvider.clearCart();
-      } catch (clearError) {
-        debugPrint('Cart clearing error: $clearError');
+      // Cash on Delivery.
+      if (_selectedPaymentMethod == 'Cash on Delivery') {
+        await _completeOrder(orderId);
+        return;
       }
 
-      if (!mounted) return;
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => OrderSuccessScreen(orderId: orderId)),
-      );
+      // Card payment.
+      await _startCardPayment(orderId: orderId, email: user.email!);
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Could not place your order. $e'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      _showMessage('Could not place your order. $e');
     } finally {
       if (mounted) {
         setState(() {
@@ -191,6 +168,152 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
         });
       }
     }
+  }
+
+  // Start Paymob card payment.
+  Future<void> _startCardPayment({
+    required String orderId,
+    required String email,
+  }) async {
+    final uri = Uri.parse('$_apiBaseUrl/create-payment');
+
+    final response = await http
+        .post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'order_id': orderId,
+            'customer_name': _customerName.trim(),
+            'email': email,
+            'phone': _phoneController.text.trim(),
+            'payment_method': 'Card',
+            'items': [],
+          }),
+        )
+        .timeout(const Duration(seconds: 40));
+
+    final dynamic decodedResponse = jsonDecode(response.body);
+
+    if (decodedResponse is! Map<String, dynamic>) {
+      throw Exception('Invalid response from payment server.');
+    }
+
+    final responseData = decodedResponse;
+
+    if (response.statusCode != 200) {
+      throw Exception(
+        responseData['detail']?.toString() ??
+            'Could not create Paymob payment.',
+      );
+    }
+
+    final checkoutUrl = responseData['checkout_url'];
+
+    if (checkoutUrl == null || checkoutUrl.toString().isEmpty) {
+      throw Exception('Paymob checkout URL is missing.');
+    }
+
+    final checkoutUri = Uri.tryParse(checkoutUrl.toString());
+
+    if (checkoutUri == null ||
+        checkoutUri.scheme != 'https' ||
+        checkoutUri.host.isEmpty) {
+      throw Exception('Invalid Paymob checkout URL.');
+    }
+
+    // Start listening to Firestore BEFORE opening Paymob.
+    final paymentCompleter = Completer<String>();
+
+    final subscription = FirebaseFirestore.instance
+        .collection('orders')
+        .doc(orderId)
+        .snapshots()
+        .listen(
+          (snapshot) {
+            if (!snapshot.exists) return;
+
+            final status = snapshot.data()?['paymentStatus'];
+
+            if ((status == 'paid' || status == 'failed') &&
+                !paymentCompleter.isCompleted) {
+              paymentCompleter.complete(status.toString());
+            }
+          },
+          onError: (error) {
+            if (!paymentCompleter.isCompleted) {
+              paymentCompleter.completeError(error);
+            }
+          },
+        );
+
+    try {
+      // Open Paymob checkout.
+      final opened = await launchUrl(
+        checkoutUri,
+        mode: LaunchMode.externalApplication,
+      );
+
+      if (!opened) {
+        throw Exception('Could not open Paymob checkout.');
+      }
+
+      if (!mounted) return;
+
+      _showMessage(
+        'Complete your card payment. Return to the app after payment.',
+      );
+
+      // Wait for webhook confirmation.
+      final result = await paymentCompleter.future.timeout(
+        const Duration(minutes: 5),
+      );
+
+      if (!mounted) return;
+
+      if (result == 'paid') {
+        await _completeOrder(orderId);
+      } else {
+        _showMessage(
+          'Payment was not completed. Your order is still available.',
+        );
+      }
+    } on TimeoutException {
+      if (!mounted) return;
+
+      _showMessage(
+        'Payment confirmation is taking longer. Check your order status before trying again.',
+      );
+    } finally {
+      await subscription.cancel();
+    }
+  }
+
+  // Complete order after confirmation.
+  Future<void> _completeOrder(String orderId) async {
+    if (!mounted) return;
+
+    final cartProvider = context.read<CartProvider>();
+
+    try {
+      await cartProvider.clearCart();
+    } catch (e) {
+      debugPrint('Cart clearing error: $e');
+    }
+
+    if (!mounted) return;
+
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => OrderSuccessScreen(orderId: orderId)),
+    );
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -201,7 +324,6 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
 
         return Scaffold(
           backgroundColor: AppColors.background,
-
           appBar: AppBar(
             backgroundColor: AppColors.background,
             elevation: 0,
@@ -219,7 +341,6 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
             ),
             centerTitle: true,
           ),
-
           body: _isLoadingProfile
               ? const Center(
                   child: CircularProgressIndicator(color: AppColors.orange),
@@ -234,25 +355,17 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _buildDeliveryDetails(),
-
                         const SizedBox(height: 25),
-
                         _buildItemsSection(items, cartProvider),
-
                         const SizedBox(height: 25),
-
                         _buildPaymentSection(),
-
                         const SizedBox(height: 25),
-
                         _buildOrderSummary(cartProvider),
-
                         const SizedBox(height: 20),
                       ],
                     ),
                   ),
                 ),
-
           bottomNavigationBar: !_isLoadingProfile && items.isNotEmpty
               ? _buildBottomBar()
               : null,
@@ -267,9 +380,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const CheckoutSectionTitle(title: 'Delivery Details'),
-
         const SizedBox(height: 12),
-
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
@@ -289,9 +400,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                       color: AppColors.primaryBrown,
                     ),
                   ),
-
                   const SizedBox(width: 12),
-
                   Expanded(
                     child: Text(
                       _customerName.isEmpty ? 'Customer' : _customerName,
@@ -304,9 +413,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                   ),
                 ],
               ),
-
               const SizedBox(height: 18),
-
               _buildTextField(
                 controller: _phoneController,
                 label: 'Phone Number',
@@ -317,17 +424,13 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                   if (value == null || value.trim().isEmpty) {
                     return 'Please enter your phone number';
                   }
-
                   if (value.trim().length < 10) {
                     return 'Please enter a valid phone number';
                   }
-
                   return null;
                 },
               ),
-
               const SizedBox(height: 15),
-
               _buildTextField(
                 controller: _addressController,
                 label: 'Delivery Address',
@@ -338,7 +441,6 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                   if (value == null || value.trim().isEmpty) {
                     return 'Please enter your address';
                   }
-
                   return null;
                 },
               ),
@@ -358,7 +460,6 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             const CheckoutSectionTitle(title: 'Your Breakfast Bag'),
-
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               decoration: BoxDecoration(
@@ -376,9 +477,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
             ),
           ],
         ),
-
         const SizedBox(height: 12),
-
         ...items.map((item) => CheckoutItemCard(item: item)),
       ],
     );
@@ -390,9 +489,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const CheckoutSectionTitle(title: 'Payment Method'),
-
         const SizedBox(height: 12),
-
         Container(
           padding: const EdgeInsets.all(17),
           decoration: BoxDecoration(
@@ -408,18 +505,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                 icon: Icons.credit_card,
                 value: 'Card',
               ),
-
               const SizedBox(height: 12),
-
-              _buildPaymentOption(
-                title: 'Mobile Wallet',
-                subtitle: 'Pay using your mobile wallet',
-                icon: Icons.account_balance_wallet_outlined,
-                value: 'Mobile Wallet',
-              ),
-
-              const SizedBox(height: 12),
-
               _buildPaymentOption(
                 title: 'Cash on Delivery',
                 subtitle: 'Pay when your breakfast arrives',
@@ -464,9 +550,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
               backgroundColor: AppColors.peach,
               child: Icon(icon, color: AppColors.primaryBrown, size: 21),
             ),
-
             const SizedBox(width: 12),
-
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -479,9 +563,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                       color: AppColors.darkText,
                     ),
                   ),
-
                   const SizedBox(height: 4),
-
                   Text(
                     subtitle,
                     style: GoogleFonts.plusJakartaSans(
@@ -492,7 +574,6 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                 ],
               ),
             ),
-
             Icon(
               isSelected
                   ? Icons.radio_button_checked
@@ -519,19 +600,15 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const CheckoutSectionTitle(title: 'Order Summary'),
-
           const SizedBox(height: 18),
-
           _summaryRow(
             'Subtotal',
             '${provider.totalPrice.toStringAsFixed(0)} EGP',
           ),
-
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 14),
             child: Divider(color: AppColors.creamBorder),
           ),
-
           _summaryRow(
             'Total Amount',
             '${provider.totalPrice.toStringAsFixed(0)} EGP',
@@ -554,7 +631,6 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
             color: AppColors.darkText,
           ),
         ),
-
         Text(
           value,
           style: GoogleFonts.outfit(
@@ -588,9 +664,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
             color: AppColors.darkText,
           ),
         ),
-
         const SizedBox(height: 8),
-
         TextFormField(
           controller: controller,
           keyboardType: keyboardType,
@@ -677,9 +751,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-
                     const SizedBox(width: 8),
-
                     const Icon(Icons.arrow_forward, size: 18),
                   ],
                 ),

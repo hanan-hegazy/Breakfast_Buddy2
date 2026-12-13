@@ -8,12 +8,16 @@ class OrderService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
+  final String _ordersCollection = 'orders';
+
+  // Create a new order
   Future<String> placeOrder({
     required String customerName,
     required String phone,
     required String address,
     required List<CartItem> items,
     required double totalPrice,
+    String paymentMethod = 'Cash on Delivery',
   }) async {
     final user = _auth.currentUser;
 
@@ -31,6 +35,18 @@ class OrderService {
       throw Exception('Please complete your delivery details.');
     }
 
+    // Supported payment methods
+    const supportedMethods = ['Cash on Delivery', 'Card'];
+
+    if (!supportedMethods.contains(paymentMethod)) {
+      throw Exception('Unsupported payment method.');
+    }
+
+    if (totalPrice <= 0) {
+      throw Exception('Invalid order total.');
+    }
+
+    // Prepare order items
     final orderItems = items.map((item) {
       final product = item.product;
 
@@ -45,30 +61,43 @@ class OrderService {
       };
     }).toList();
 
-    final orderRef = await _firestore.collection('orders').add({
+    // Create Firestore order
+    final orderRef = _firestore.collection(_ordersCollection).doc();
+
+    await orderRef.set({
       'userId': user.uid,
       'customerName': customerName.trim(),
-      'email': user.email,
+      'email': user.email ?? '',
       'phone': phone.trim(),
       'address': address.trim(),
+
       'items': orderItems,
+
       'subtotal': totalPrice,
       'total': totalPrice,
 
       // Payment information
-      'paymentMethod': 'Cash on Delivery',
+      'paymentMethod': paymentMethod,
       'paymentStatus': 'pending',
+      'paymentProvider': paymentMethod == 'Cash on Delivery'
+          ? 'cash'
+          : 'paymob',
+
+      'paymobIntentionId': null,
+      'paymobOrderId': null,
+      'paymobAttemptId': null,
+      'transactionId': null,
 
       // Order information
       'status': 'pending',
       'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
     });
 
     return orderRef.id;
   }
 
-  // All orders of the logged in customer, newest first.
-  // Sorting is done in the app so no Firestore composite index is needed.
+  // Get all orders of the logged-in customer
   Stream<List<OrderModel>> getOrdersForCurrentUser() {
     final user = _auth.currentUser;
 
@@ -77,7 +106,7 @@ class OrderService {
     }
 
     return _firestore
-        .collection('orders')
+        .collection(_ordersCollection)
         .where('userId', isEqualTo: user.uid)
         .snapshots()
         .map((snapshot) {
@@ -87,7 +116,9 @@ class OrderService {
 
           orders.sort((a, b) {
             final aTime = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+
             final bTime = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+
             return bTime.compareTo(aTime);
           });
 
@@ -95,16 +126,18 @@ class OrderService {
         });
   }
 
-  // Every order in the restaurant, for the admin. Newest first.
+  // Get all restaurant orders
   Stream<List<OrderModel>> getAllOrders() {
-    return _firestore.collection('orders').snapshots().map((snapshot) {
+    return _firestore.collection(_ordersCollection).snapshots().map((snapshot) {
       final orders = snapshot.docs
           .map((doc) => OrderModel.fromMap(doc.id, doc.data()))
           .toList();
 
       orders.sort((a, b) {
         final aTime = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+
         final bTime = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+
         return bTime.compareTo(aTime);
       });
 
@@ -112,10 +145,10 @@ class OrderService {
     });
   }
 
-  // Orders of one customer, for the admin user details screen.
+  // Get orders of one customer
   Stream<List<OrderModel>> getOrdersForUser(String userId) {
     return _firestore
-        .collection('orders')
+        .collection(_ordersCollection)
         .where('userId', isEqualTo: userId)
         .snapshots()
         .map((snapshot) {
@@ -125,7 +158,9 @@ class OrderService {
 
           orders.sort((a, b) {
             final aTime = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+
             final bTime = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+
             return bTime.compareTo(aTime);
           });
 
@@ -133,19 +168,18 @@ class OrderService {
         });
   }
 
-  // Admin: change the status of an order and let the customer know.
+  // Admin: update order status
   Future<void> updateOrderStatus(OrderModel order, String newStatus) async {
     if (!OrderModel.statusFlow.contains(newStatus)) {
       throw Exception('Unknown order status.');
     }
 
-    await _firestore.collection('orders').doc(order.id).update({
+    await _firestore.collection(_ordersCollection).doc(order.id).update({
       'status': newStatus,
       'updatedAt': FieldValue.serverTimestamp(),
-      if (newStatus == 'delivered') 'paymentStatus': 'paid',
     });
-    // Drop a notification in the customer's inbox so the customer
-    // app can show the update on the notifications screen.
+
+    // Notify customer
     await _firestore
         .collection('users')
         .doc(order.userId)
@@ -160,18 +194,52 @@ class OrderService {
         });
   }
 
+  // Admin: confirm cash collection for Cash on Delivery
+  Future<void> markCashPaymentCollected(String orderId) async {
+    final orderRef = _firestore.collection(_ordersCollection).doc(orderId);
+
+    await _firestore.runTransaction((transaction) async {
+      final snapshot = await transaction.get(orderRef);
+
+      if (!snapshot.exists) {
+        throw Exception('Order not found.');
+      }
+
+      final data = snapshot.data()!;
+
+      if (data['paymentMethod'] != 'Cash on Delivery') {
+        throw Exception('This order does not use Cash on Delivery.');
+      }
+
+      if (data['paymentStatus'] == 'paid') {
+        return;
+      }
+
+      transaction.update(orderRef, {
+        'paymentStatus': 'paid',
+        'paymentCollectedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  // Notification message
   String _statusMessage(String orderId, String status) {
     final shortId = orderId.length > 6 ? orderId.substring(0, 6) : orderId;
 
     switch (status) {
       case 'preparing':
         return 'Your order #$shortId is being prepared.';
+
       case 'on_the_way':
         return 'Your order #$shortId is on the way.';
+
       case 'delivered':
         return 'Your order #$shortId was delivered. Enjoy your breakfast!';
+
       case 'cancelled':
         return 'Your order #$shortId was cancelled.';
+
       default:
         return 'Your order #$shortId is pending.';
     }
