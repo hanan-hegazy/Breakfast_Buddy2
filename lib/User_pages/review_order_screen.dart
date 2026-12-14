@@ -1,22 +1,25 @@
 import 'dart:async';
-import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
 import 'package:breakfast_buddy/core/services/order_service.dart';
+import 'package:breakfast_buddy/core/services/paymob_config.dart';
+import 'package:breakfast_buddy/core/services/paymob_hmac.dart';
+import 'package:breakfast_buddy/core/services/paymob_service.dart';
 import 'package:breakfast_buddy/features/auth/services/user_service.dart';
 import 'package:breakfast_buddy/providers/cart_provider.dart';
 import 'package:breakfast_buddy/widgets/checkout/checkout_section_title.dart';
 import 'package:breakfast_buddy/widgets/checkout/checkout_item_card.dart';
 
 import 'order_success_screen.dart';
+import 'paymob_checkout_screen.dart';
 
 class ReviewOrderScreen extends StatefulWidget {
   const ReviewOrderScreen({super.key});
@@ -33,15 +36,23 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
 
   final UserService _userService = UserService();
   final OrderService _orderService = OrderService();
-
-  static const String _apiBaseUrl =
-      'https://backspace-survive-squeegee.ngrok-free.dev';
+  final PaymobService _paymobService = const PaymobService();
 
   String _customerName = '';
-  String _selectedPaymentMethod = 'Cash on Delivery';
+  String _selectedPaymentMethod = PaymobConfig.methodCash;
 
   bool _isLoadingProfile = true;
   bool _isPlacingOrder = false;
+
+  bool get _isOnlinePayment =>
+      _selectedPaymentMethod == PaymobConfig.methodCard ||
+      _selectedPaymentMethod == PaymobConfig.methodWallet;
+
+  bool get _supportsEmbeddedWebView =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.macOS);
 
   @override
   void initState() {
@@ -118,10 +129,17 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
       return;
     }
 
-    if (_selectedPaymentMethod == 'Card' &&
-        (user.email == null || user.email!.isEmpty)) {
+    if (_isOnlinePayment && (user.email == null || user.email!.isEmpty)) {
       _showMessage(
         'Your account email is missing. Please update your profile.',
+      );
+      return;
+    }
+
+    if (_isOnlinePayment && !PaymobConfig.isConfigured) {
+      _showMessage(
+        'Paymob online payment is not configured in this build. '
+        'Run with --dart-define-from-file=.env or PAYMOB_API_BASE_URL.',
       );
       return;
     }
@@ -150,17 +168,24 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
       if (!mounted) return;
 
       // Cash on Delivery.
-      if (_selectedPaymentMethod == 'Cash on Delivery') {
-        await _completeOrder(orderId);
+      if (!_isOnlinePayment) {
+        await _completeOrder(orderId: orderId);
         return;
       }
 
-      // Card payment.
-      await _startCardPayment(orderId: orderId, email: user.email!);
+      // Online payment via Paymob (Card or Mobile Wallet).
+      await _startPaymobPayment(
+        orderId: orderId,
+        email: user.email!,
+        items: items,
+      );
     } catch (e) {
       if (!mounted) return;
 
-      _showMessage('Could not place your order. $e');
+      _showMessage(
+        'Could not place your order. '
+        '${e.toString().replaceFirst('Exception: ', '')}',
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -170,58 +195,133 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
     }
   }
 
-  // Start Paymob card payment.
-  Future<void> _startCardPayment({
+  // Start Paymob online payment (Card or Mobile Wallet).
+  Future<void> _startPaymobPayment({
     required String orderId,
     required String email,
+    required List<CartItem> items,
   }) async {
-    final uri = Uri.parse('$_apiBaseUrl/create-payment');
+    final session = await _paymobService.createCheckoutSession(
+      orderId: orderId,
+      customerName: _customerName.trim(),
+      email: email,
+      phone: _phoneController.text.trim(),
+      address: _addressController.text.trim(),
+      items: items,
+      paymentMethod: _selectedPaymentMethod,
+    );
 
-    final response = await http
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'order_id': orderId,
-            'customer_name': _customerName.trim(),
-            'email': email,
-            'phone': _phoneController.text.trim(),
-            'payment_method': 'Card',
-            'items': [],
-          }),
-        )
-        .timeout(const Duration(seconds: 40));
+    if (!mounted) return;
 
-    final dynamic decodedResponse = jsonDecode(response.body);
+    await _orderService.recordPaymobResult(
+      orderId: orderId,
+      intentionId: session.intentionId,
+      paymobOrderId: session.paymobOrderId,
+      attemptId: session.attemptId,
+    );
 
-    if (decodedResponse is! Map<String, dynamic>) {
-      throw Exception('Invalid response from payment server.');
+    if (!mounted) return;
+
+    if (_supportsEmbeddedWebView) {
+      await _runEmbeddedCheckout(orderId: orderId, session: session);
+    } else {
+      await _runExternalBrowserCheckout(orderId: orderId, session: session);
+    }
+  }
+
+  Future<void> _runEmbeddedCheckout({
+    required String orderId,
+    required PaymobCheckoutSession session,
+  }) async {
+    // When using a backend webhook, also listen for Firestore confirmation
+    // in case the webhook arrives while checkout is completing.
+    final webhookCompleter = Completer<String>();
+    StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? subscription;
+
+    if (!session.usedDirectTestMode) {
+      subscription = FirebaseFirestore.instance
+          .collection('orders')
+          .doc(orderId)
+          .snapshots()
+          .listen((snapshot) {
+            if (!snapshot.exists) return;
+            final status = snapshot.data()?['paymentStatus']?.toString();
+            if ((status == 'paid' || status == 'failed') &&
+                !webhookCompleter.isCompleted) {
+              webhookCompleter.complete(status!);
+            }
+          });
     }
 
-    final responseData = decodedResponse;
-
-    if (response.statusCode != 200) {
-      throw Exception(
-        responseData['detail']?.toString() ??
-            'Could not create Paymob payment.',
+    try {
+      final outcome = await Navigator.push<PaymobCallbackOutcome>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PaymobCheckoutScreen(
+            session: session,
+            paymentMethod: _selectedPaymentMethod,
+          ),
+        ),
       );
+
+      if (!mounted) return;
+
+      if (outcome == null ||
+          outcome.status == PaymobPaymentOutcomeStatus.cancelled) {
+        if (!session.usedDirectTestMode && webhookCompleter.isCompleted) {
+          final webhookStatus = await webhookCompleter.future;
+          if (webhookStatus == 'paid') {
+            await _completeOrder(orderId: orderId);
+            return;
+          }
+        }
+        _showMessage('Payment cancelled. Your order is still waiting.');
+        return;
+      }
+
+      if (outcome.isPaid) {
+        await _orderService.recordPaymobResult(
+          orderId: orderId,
+          intentionId: session.intentionId,
+          paymobOrderId: outcome.paymobOrderId ?? session.paymobOrderId,
+          attemptId: session.attemptId,
+          transactionId: outcome.transactionId,
+          paymentStatus: 'paid',
+        );
+
+        await _completeOrder(
+          orderId: orderId,
+          transactionId: outcome.transactionId,
+          isTestPayment: session.usedDirectTestMode,
+        );
+        return;
+      }
+
+      if (outcome.status == PaymobPaymentOutcomeStatus.pending) {
+        _showMessage(
+          'Payment is pending confirmation. Check My Orders for updates.',
+        );
+        return;
+      }
+
+      await _orderService.recordPaymobResult(
+        orderId: orderId,
+        intentionId: session.intentionId,
+        paymobOrderId: outcome.paymobOrderId ?? session.paymobOrderId,
+        attemptId: session.attemptId,
+        transactionId: outcome.transactionId,
+        paymentStatus: 'failed',
+      );
+      _showMessage(outcome.message);
+    } finally {
+      await subscription?.cancel();
     }
+  }
 
-    final checkoutUrl = responseData['checkout_url'];
-
-    if (checkoutUrl == null || checkoutUrl.toString().isEmpty) {
-      throw Exception('Paymob checkout URL is missing.');
-    }
-
-    final checkoutUri = Uri.tryParse(checkoutUrl.toString());
-
-    if (checkoutUri == null ||
-        checkoutUri.scheme != 'https' ||
-        checkoutUri.host.isEmpty) {
-      throw Exception('Invalid Paymob checkout URL.');
-    }
-
-    // Start listening to Firestore BEFORE opening Paymob.
+  Future<void> _runExternalBrowserCheckout({
+    required String orderId,
+    required PaymobCheckoutSession session,
+  }) async {
     final paymentCompleter = Completer<String>();
 
     final subscription = FirebaseFirestore.instance
@@ -247,9 +347,8 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
         );
 
     try {
-      // Open Paymob checkout.
       final opened = await launchUrl(
-        checkoutUri,
+        session.checkoutUri,
         mode: LaunchMode.externalApplication,
       );
 
@@ -260,10 +359,9 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
       if (!mounted) return;
 
       _showMessage(
-        'Complete your card payment. Return to the app after payment.',
+        'Complete your Paymob payment in the browser, then return to the app.',
       );
 
-      // Wait for webhook confirmation.
       final result = await paymentCompleter.future.timeout(
         const Duration(minutes: 5),
       );
@@ -271,7 +369,10 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
       if (!mounted) return;
 
       if (result == 'paid') {
-        await _completeOrder(orderId);
+        await _completeOrder(
+          orderId: orderId,
+          isTestPayment: session.usedDirectTestMode,
+        );
       } else {
         _showMessage(
           'Payment was not completed. Your order is still available.',
@@ -281,7 +382,7 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
       if (!mounted) return;
 
       _showMessage(
-        'Payment confirmation is taking longer. Check your order status before trying again.',
+        'Payment confirmation is taking longer. Check My Orders for updates.',
       );
     } finally {
       await subscription.cancel();
@@ -289,7 +390,11 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
   }
 
   // Complete order after confirmation.
-  Future<void> _completeOrder(String orderId) async {
+  Future<void> _completeOrder({
+    required String orderId,
+    String? transactionId,
+    bool isTestPayment = false,
+  }) async {
     if (!mounted) return;
 
     final cartProvider = context.read<CartProvider>();
@@ -304,7 +409,14 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
 
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (_) => OrderSuccessScreen(orderId: orderId)),
+      MaterialPageRoute(
+        builder: (_) => OrderSuccessScreen(
+          orderId: orderId,
+          paymentMethod: _selectedPaymentMethod,
+          transactionId: transactionId,
+          isTestPayment: isTestPayment,
+        ),
+      ),
     );
   }
 
@@ -485,10 +597,38 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
 
   // Payment methods.
   Widget _buildPaymentSection() {
+    final showTestBadge =
+        PaymobConfig.canRunDirectTestMode && !PaymobConfig.hasBackend;
+    final showWallet = PaymobConfig.hasWallet || PaymobConfig.hasBackend;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const CheckoutSectionTitle(title: 'Payment Method'),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const CheckoutSectionTitle(title: 'Payment Method'),
+            if (showTestBadge)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.peach,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  'Paymob Test',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.orange,
+                  ),
+                ),
+              ),
+          ],
+        ),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(17),
@@ -501,16 +641,25 @@ class _ReviewOrderScreenState extends State<ReviewOrderScreen> {
             children: [
               _buildPaymentOption(
                 title: 'Credit / Debit Card',
-                subtitle: 'Pay securely using Visa or Mastercard',
+                subtitle: 'Pay securely online via Paymob (Visa / Mastercard)',
                 icon: Icons.credit_card,
-                value: 'Card',
+                value: PaymobConfig.methodCard,
               ),
+              if (showWallet) ...[
+                const SizedBox(height: 12),
+                _buildPaymentOption(
+                  title: 'Mobile Wallet',
+                  subtitle: 'Pay via Paymob Wallet (Vodafone / Orange / e&)',
+                  icon: Icons.account_balance_wallet_outlined,
+                  value: PaymobConfig.methodWallet,
+                ),
+              ],
               const SizedBox(height: 12),
               _buildPaymentOption(
                 title: 'Cash on Delivery',
                 subtitle: 'Pay when your breakfast arrives',
                 icon: Icons.payments_outlined,
-                value: 'Cash on Delivery',
+                value: PaymobConfig.methodCash,
               ),
             ],
           ),

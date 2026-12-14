@@ -6,8 +6,17 @@ import 'package:breakfast_buddy/User_pages/customer_main_screen.dart';
 
 class OrderSuccessScreen extends StatelessWidget {
   final String orderId;
+  final String? paymentMethod;
+  final String? transactionId;
+  final bool isTestPayment;
 
-  const OrderSuccessScreen({super.key, required this.orderId});
+  const OrderSuccessScreen({
+    super.key,
+    required this.orderId,
+    this.paymentMethod,
+    this.transactionId,
+    this.isTestPayment = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +88,43 @@ class OrderSuccessScreen extends StatelessWidget {
                   color: AppColors.primaryBrown,
                 ),
               ),
+
+              if (transactionId != null && transactionId!.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text(
+                  isTestPayment
+                      ? 'Paymob Test Transaction ID'
+                      : 'Paymob Transaction ID',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 12,
+                    color: AppColors.secondaryText,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                SelectableText(
+                  transactionId!,
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.outfit(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.orange,
+                  ),
+                ),
+              ],
+
+              if (paymentMethod != null && paymentMethod!.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  isTestPayment
+                      ? '$paymentMethod (Paymob Test Mode)'
+                      : paymentMethod!,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.secondaryText,
+                  ),
+                ),
+              ],
 
               const SizedBox(height: 35),
 

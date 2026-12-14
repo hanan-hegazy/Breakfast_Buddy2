@@ -36,7 +36,7 @@ class OrderService {
     }
 
     // Supported payment methods
-    const supportedMethods = ['Cash on Delivery', 'Card'];
+    const supportedMethods = ['Cash on Delivery', 'Card', 'Mobile Wallet'];
 
     if (!supportedMethods.contains(paymentMethod)) {
       throw Exception('Unsupported payment method.');
@@ -221,6 +221,43 @@ class OrderService {
         'updatedAt': FieldValue.serverTimestamp(),
       });
     });
+  }
+
+  // Best-effort helper to store Paymob intention/transaction details.
+  // Under production Firestore rules only admins or the backend webhook
+  // (Firebase Admin SDK) can update orders, so any permission error here is
+  // intentionally ignored in direct test mode.
+  Future<void> recordPaymobResult({
+    required String orderId,
+    String? intentionId,
+    String? paymobOrderId,
+    String? attemptId,
+    String? transactionId,
+    String? paymentStatus,
+  }) async {
+    final updates = <String, dynamic>{
+      'updatedAt': FieldValue.serverTimestamp(),
+      if (intentionId != null && intentionId.isNotEmpty)
+        'paymobIntentionId': intentionId,
+      if (paymobOrderId != null && paymobOrderId.isNotEmpty)
+        'paymobOrderId': paymobOrderId,
+      if (attemptId != null && attemptId.isNotEmpty)
+        'paymobAttemptId': attemptId,
+      if (transactionId != null && transactionId.isNotEmpty)
+        'transactionId': transactionId,
+      if (paymentStatus != null && paymentStatus.isNotEmpty)
+        'paymentStatus': paymentStatus,
+    };
+
+    try {
+      await _firestore
+          .collection(_ordersCollection)
+          .doc(orderId)
+          .update(updates);
+    } catch (_) {
+      // Expected when strict customer rules are active and no webhook updated
+      // the order yet.
+    }
   }
 
   // Notification message

@@ -23,7 +23,7 @@ customer device read another customer's order.
 | Categories, products | Browse by category, filter, open a product. |
 | Product details | Price, description, quantity, add to cart, and the **Goes well with this** row (section 3.3). |
 | Cart | Quantities, totals, and **Complete your breakfast**, the same pair data in cart form. |
-| Review order, order success | Delivery details, cash on delivery, order creation. |
+| Review order, order success | Delivery details, Cash on Delivery or online payment via Paymob (Card / Mobile Wallet), order creation. See `docs/paymob-setup.md`. |
 | My Orders, order details | History, status tracking, and the star rating for the products of a delivered order (section 3.5). |
 | Planner | A weekly breakfast plan per day. |
 | Favorites | Saved products. |
@@ -286,7 +286,9 @@ lib/
   Admin_pages/              the admin app
   Shared/                   splash, onboarding, login, register
 test/                       unit tests (section 7)
+backend/paymob_server/      FastAPI server for Paymob Intention API & webhooks
 docs/recommendation-data.md the data contract for the recommender
+docs/paymob-setup.md        Paymob online payment setup (test & backend modes)
 firestore.rules             security rules (section 4)
 firebase.json, .firebaserc, firestore.indexes.json
 ```
