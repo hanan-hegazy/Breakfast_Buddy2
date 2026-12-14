@@ -33,45 +33,55 @@ class PushNotificationService {
 
   static bool _initialized = false;
 
+  static bool get _isSupportedPlatform {
+    if (kIsWeb) return false;
+    return defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+  }
+
   static Future<void> initialize() async {
-    if (_initialized) return;
+    if (_initialized || !_isSupportedPlatform) return;
 
     _initialized = true;
 
-    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+    try {
+      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-    await _initializeLocalNotifications();
+      await _initializeLocalNotifications();
 
-    // Notifications received while the app is open.
-    FirebaseMessaging.onMessage.listen(_showForegroundNotification);
+      // Notifications received while the app is open.
+      FirebaseMessaging.onMessage.listen(_showForegroundNotification);
 
-    // User taps a notification while the app is in background.
-    FirebaseMessaging.onMessageOpenedApp.listen((message) {
-      debugPrint('Notification opened: ${message.data}');
-    });
+      // User taps a notification while the app is in background.
+      FirebaseMessaging.onMessageOpenedApp.listen((message) {
+        debugPrint('Notification opened: ${message.data}');
+      });
 
-    // User opens the app by tapping a notification.
-    final initialMessage = await _messaging.getInitialMessage();
+      // User opens the app by tapping a notification.
+      final initialMessage = await _messaging.getInitialMessage();
 
-    if (initialMessage != null) {
-      debugPrint('App opened from notification');
-    }
-
-    // Listen for FCM registration tokens.
-    _messaging.onRegistered.listen((token) async {
-      final user = FirebaseAuth.instance.currentUser;
-
-      if (user != null) {
-        await _saveToken(user.uid, token);
+      if (initialMessage != null) {
+        debugPrint('App opened from notification');
       }
-    });
 
-    // Request permission when a user signs in.
-    FirebaseAuth.instance.authStateChanges().listen((user) async {
-      if (user == null) return;
+      // Listen for FCM registration tokens.
+      _messaging.onRegistered.listen((token) async {
+        final user = FirebaseAuth.instance.currentUser;
 
-      await _requestPermission();
-    });
+        if (user != null) {
+          await _saveToken(user.uid, token);
+        }
+      });
+
+      // Request permission when a user signs in.
+      FirebaseAuth.instance.authStateChanges().listen((user) async {
+        if (user == null) return;
+
+        await _requestPermission();
+      });
+    } catch (error) {
+      debugPrint('PushNotificationService initialization failed: $error');
+    }
   }
 
   static Future<void> _initializeLocalNotifications() async {
@@ -160,8 +170,12 @@ class PushNotificationService {
 
     if (body.isEmpty) return;
 
+    final notificationId =
+        (message.messageId?.hashCode ?? DateTime.now().millisecondsSinceEpoch) &
+        0x7fffffff;
+
     await _localNotifications.show(
-      id: message.messageId?.hashCode ?? DateTime.now().millisecondsSinceEpoch,
+      id: notificationId,
       title: title,
       body: body,
       notificationDetails: const NotificationDetails(

@@ -21,12 +21,55 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
   final OrderService _orderService = OrderService();
 
   late String _status;
+  late String _paymentStatus;
   bool _isSaving = false;
+  bool _isConfirmingPayment = false;
 
   @override
   void initState() {
     super.initState();
     _status = widget.order.status;
+    _paymentStatus = widget.order.paymentStatus;
+  }
+
+  Future<void> _confirmCashCollected() async {
+    if (_isConfirmingPayment) return;
+
+    setState(() {
+      _isConfirmingPayment = true;
+    });
+
+    try {
+      await _orderService.markCashPaymentCollected(widget.order.id);
+
+      if (!mounted) return;
+
+      setState(() {
+        _paymentStatus = 'paid';
+        _isConfirmingPayment = false;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cash payment marked as collected'),
+          duration: Duration(milliseconds: 1200),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() {
+        _isConfirmingPayment = false;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _saveStatus() async {
@@ -189,14 +232,19 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Total (${order.paymentMethod})',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.secondaryText,
+                Expanded(
+                  child: Text(
+                    'Total (${order.paymentMethod} • ${_paymentStatus == 'paid' ? 'Paid' : 'Pending'})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.secondaryText,
+                    ),
                   ),
                 ),
+                const SizedBox(width: 10),
                 Text(
                   '${order.total.toStringAsFixed(0)} EGP',
                   style: GoogleFonts.outfit(
@@ -207,6 +255,38 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
                 ),
               ],
             ),
+
+            if (order.paymentMethod == 'Cash on Delivery' &&
+                _paymentStatus != 'paid' &&
+                _status != 'cancelled') ...[
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: OutlinedButton.icon(
+                  onPressed: _isConfirmingPayment
+                      ? null
+                      : _confirmCashCollected,
+                  icon: const Icon(Icons.payments_outlined, size: 18),
+                  label: Text(
+                    _isConfirmingPayment
+                        ? 'Confirming...'
+                        : 'Confirm cash collected',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.primaryBrown,
+                    side: const BorderSide(color: AppColors.peachBorder),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                  ),
+                ),
+              ),
+            ],
 
             const SizedBox(height: 22),
             const CheckoutSectionTitle(title: 'Update status'),
@@ -232,11 +312,7 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
                   items: OrderModel.statusFlow.map((status) {
                     return DropdownMenuItem<String>(
                       value: status,
-                      child: Row(
-                        children: [
-                          StatusBadge(status: status),
-                        ],
-                      ),
+                      child: Row(children: [StatusBadge(status: status)]),
                     );
                   }).toList(),
                   onChanged: (value) {

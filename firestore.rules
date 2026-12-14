@@ -54,6 +54,10 @@ service cloud.firestore {
         allow read, write: if isOwner(userId) || isAdmin();
       }
 
+      match /fcmTokens/{tokenId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
+
       // Only the admin side writes order updates; the customer reads them
       // and can mark them read.
       match /notifications/{notificationId} {
@@ -119,12 +123,27 @@ service cloud.firestore {
       allow read: if signedIn()
         && (resource == null || resource.data.userId == request.auth.uid)
         || isAdmin();
-      allow create, update: if signedIn()
+      allow create: if signedIn()
         && request.resource.data.userId == request.auth.uid
+        && request.resource.data.productId is string
+        && ratingId == request.auth.uid + '_' + request.resource.data.productId
+        && request.resource.data.stars is int
+        && request.resource.data.stars >= 1
+        && request.resource.data.stars <= 5;
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.productId is string
+        && ratingId == request.auth.uid + '_' + request.resource.data.productId
         && request.resource.data.stars is int
         && request.resource.data.stars >= 1
         && request.resource.data.stars <= 5;
       allow delete: if isAdmin();
+    }
+
+    // ---- Admin analytics -------------------------------------------------
+    match /analytics/{document} {
+      allow read, write: if isAdmin();
     }
 
     // Anything not matched above is denied.

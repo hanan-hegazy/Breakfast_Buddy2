@@ -23,7 +23,11 @@ Future<void> main() async {
   FirebaseEmulator.connect();
 
   if (!FirebaseEmulator.enabled) {
-    await PushNotificationService.initialize();
+    try {
+      await PushNotificationService.initialize();
+    } catch (error) {
+      debugPrint('Push notifications unavailable: $error');
+    }
   }
 
   runApp(const MyApp());
