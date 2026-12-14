@@ -3,7 +3,6 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
-import 'package:breakfast_buddy/core/services/apriori.dart';
 import 'package:breakfast_buddy/core/services/product_service.dart';
 import 'package:breakfast_buddy/core/services/recommendation_service.dart';
 import 'package:breakfast_buddy/models/product_model.dart';
@@ -20,8 +19,7 @@ class CombosScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final RecommendationService recommendationService =
-        RecommendationService();
+    final RecommendationService recommendationService = RecommendationService();
     const ProductService productService = ProductService();
 
     return Scaffold(
@@ -42,8 +40,8 @@ class CombosScreen extends StatelessWidget {
           ),
         ),
       ),
-      body: FutureBuilder<List<AssociationRule>>(
-        future: recommendationService.getRules(),
+      body: FutureBuilder<List<ComboSuggestion>>(
+        future: recommendationService.getComboSuggestions(),
         builder: (context, rulesSnapshot) {
           if (rulesSnapshot.connectionState == ConnectionState.waiting) {
             return const LoadingWidget(message: 'Building smart combos...');
@@ -57,9 +55,9 @@ class CombosScreen extends StatelessWidget {
             );
           }
 
-          final rules = rulesSnapshot.data ?? [];
+          final combos = rulesSnapshot.data ?? [];
 
-          if (rules.isEmpty) {
+          if (combos.isEmpty) {
             return const EmptyStateWidget(
               icon: Icons.auto_awesome,
               title: 'No combos yet',
@@ -72,18 +70,23 @@ class CombosScreen extends StatelessWidget {
             stream: productService.getAllAvailableProducts(),
             builder: (context, productsSnapshot) {
               final products = productsSnapshot.data ?? [];
+              final productsById = {for (final p in products) p.id: p};
               final productsByName = {for (final p in products) p.name: p};
 
               return ListView.builder(
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
-                itemCount: rules.length,
+                itemCount: combos.length,
                 itemBuilder: (context, index) {
-                  final rule = rules[index];
-                  final firstName = rule.antecedent.first;
-                  final secondName = rule.consequent.first;
-                  final first = productsByName[firstName];
-                  final second = productsByName[secondName];
-                  final confidencePercent = (rule.confidence * 100).round();
+                  final combo = combos[index];
+                  final first =
+                      productsById[combo.firstProductId] ??
+                      productsByName[combo.firstName];
+                  final second =
+                      productsById[combo.secondProductId] ??
+                      productsByName[combo.secondName];
+                  final firstName = first?.name ?? combo.firstName;
+                  final secondName = second?.name ?? combo.secondName;
+                  final confidencePercent = (combo.confidence * 100).round();
 
                   return Container(
                     margin: const EdgeInsets.only(bottom: 14),
@@ -146,9 +149,7 @@ class CombosScreen extends StatelessWidget {
 
                         Row(
                           children: [
-                            Expanded(
-                              child: _comboProduct(firstName, first),
-                            ),
+                            Expanded(child: _comboProduct(firstName, first)),
                             const Padding(
                               padding: EdgeInsets.symmetric(horizontal: 8),
                               child: Icon(
@@ -157,9 +158,7 @@ class CombosScreen extends StatelessWidget {
                                 size: 22,
                               ),
                             ),
-                            Expanded(
-                              child: _comboProduct(secondName, second),
-                            ),
+                            Expanded(child: _comboProduct(secondName, second)),
                           ],
                         ),
 
@@ -184,12 +183,8 @@ class CombosScreen extends StatelessWidget {
                                         context,
                                       ).showSnackBar(
                                         const SnackBar(
-                                          content: Text(
-                                            'Combo added to cart',
-                                          ),
-                                          duration: Duration(
-                                            milliseconds: 800,
-                                          ),
+                                          content: Text('Combo added to cart'),
+                                          duration: Duration(milliseconds: 800),
                                           behavior: SnackBarBehavior.floating,
                                         ),
                                       );

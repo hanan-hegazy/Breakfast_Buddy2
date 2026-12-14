@@ -17,6 +17,28 @@ import 'package:breakfast_buddy/models/product_model.dart';
 // The training data itself is built by OrderTrainingData, so the combos
 // screen and the personalized rail in the home screen learn from exactly
 // the same orders.
+/// A two-item combo mined from orders, carrying both product ids (so renamed
+/// products still match the live catalog) and historical fallback names.
+class ComboSuggestion {
+  final String firstProductId;
+  final String secondProductId;
+  final String firstName;
+  final String secondName;
+  final double support;
+  final double confidence;
+  final double lift;
+
+  const ComboSuggestion({
+    required this.firstProductId,
+    required this.secondProductId,
+    required this.firstName,
+    required this.secondName,
+    required this.support,
+    required this.confidence,
+    required this.lift,
+  });
+}
+
 class RecommendationService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final OrderTrainingDataLoader _trainingLoader =
@@ -37,8 +59,8 @@ class RecommendationService {
 
   // All association rules found in the orders, strongest first.
   //
-  // The rules are returned with product names because the combos screen
-  // displays them; the rules themselves are computed on product ids so a
+  // The rules are returned with product names because legacy callers expect
+  // display names; the rules themselves are computed on product ids so a
   // renamed product does not split into two items.
   Future<List<AssociationRule>> getRules() async {
     final training = await _training();
@@ -53,6 +75,31 @@ class RecommendationService {
           confidence: rule.confidence,
           lift: rule.lift,
         ),
+    ];
+  }
+
+  /// Combo pairs with product ids preserved so screens can match renamed
+  /// products reliably against the live catalog.
+  Future<List<ComboSuggestion>> getComboSuggestions() async {
+    final training = await _training();
+    final rules = _apriori.run(training.transactions);
+
+    return <ComboSuggestion>[
+      for (final rule in rules)
+        if (rule.antecedent.isNotEmpty && rule.consequent.isNotEmpty)
+          ComboSuggestion(
+            firstProductId: rule.antecedent.first,
+            secondProductId: rule.consequent.first,
+            firstName:
+                training.productNames[rule.antecedent.first] ??
+                rule.antecedent.first,
+            secondName:
+                training.productNames[rule.consequent.first] ??
+                rule.consequent.first,
+            support: rule.support,
+            confidence: rule.confidence,
+            lift: rule.lift,
+          ),
     ];
   }
 

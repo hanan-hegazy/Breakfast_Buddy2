@@ -32,9 +32,11 @@ class RecEventService {
     required List<String> itemIds,
     required String bucket,
   }) async {
-    if (itemIds.isEmpty) return;
+    final user = _auth.currentUser;
 
-    final key = '$surface|$bucket|${itemIds.join(',')}';
+    if (user == null || itemIds.isEmpty) return;
+
+    final key = '${user.uid}|$surface|$bucket|${itemIds.join(',')}';
 
     if (_loggedImpressions.contains(key)) return;
 

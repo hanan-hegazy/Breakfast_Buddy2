@@ -35,6 +35,10 @@ class OrderTrainingData {
   /// that was deleted from the menu can still be displayed.
   final Map<String, String> productNames;
 
+  /// True when no real orders were available and non-cancelled demo orders
+  /// were used as a fallback so demos and fresh shops can preview pairs.
+  final bool includesDemoOrders;
+
   const OrderTrainingData({
     required this.orderCount,
     required this.transactions,
@@ -42,6 +46,7 @@ class OrderTrainingData {
     required this.itemCounts,
     required this.pairCounts,
     required this.productNames,
+    this.includesDemoOrders = false,
   });
 
   static const OrderTrainingData empty = OrderTrainingData(
@@ -51,23 +56,67 @@ class OrderTrainingData {
     itemCounts: <String, int>{},
     pairCounts: <String, Map<String, int>>{},
     productNames: <String, String>{},
+    includesDemoOrders: false,
   );
 
-  /// Builds the data from the order documents, skipping the orders and
-  /// items that would teach the recommender the wrong thing.
+  /// Builds the data from the order documents, skipping cancelled orders.
+  ///
+  /// Demo orders (`userId == "demo_customer"`) are excluded whenever at least
+  /// one real order exists. If the shop has no real orders yet and
+  /// [includeDemoFallback] is true, non-cancelled demo orders are used so
+  /// "Add demo orders -> Rebuild recommendations" works on a fresh project.
   factory OrderTrainingData.fromOrderDocs(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-  ) {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs, {
+    bool includeDemoFallback = true,
+  }) {
+    return OrderTrainingData.fromOrderMaps(
+      docs.map((doc) => doc.data()).toList(),
+      includeDemoFallback: includeDemoFallback,
+    );
+  }
+
+  /// Pure-Dart builder from raw order maps (also used by unit tests).
+  factory OrderTrainingData.fromOrderMaps(
+    List<Map<String, dynamic>> orders, {
+    bool includeDemoFallback = true,
+  }) {
+    final realData = _buildFromOrderMaps(orders, includeDemo: false);
+
+    if (realData.orderCount > 0 || !includeDemoFallback) {
+      return realData;
+    }
+
+    final fallbackData = _buildFromOrderMaps(orders, includeDemo: true);
+
+    if (fallbackData.orderCount == 0) {
+      return realData;
+    }
+
+    return OrderTrainingData(
+      orderCount: fallbackData.orderCount,
+      transactions: fallbackData.transactions,
+      orderDates: fallbackData.orderDates,
+      itemCounts: fallbackData.itemCounts,
+      pairCounts: fallbackData.pairCounts,
+      productNames: fallbackData.productNames,
+      includesDemoOrders: true,
+    );
+  }
+
+  static OrderTrainingData _buildFromOrderMaps(
+    List<Map<String, dynamic>> orders, {
+    required bool includeDemo,
+  }) {
     final transactions = <Set<String>>[];
     final orderDates = <DateTime?>[];
     final itemCounts = <String, int>{};
     final pairCounts = <String, Map<String, int>>{};
     final productNames = <String, String>{};
 
-    for (final doc in docs) {
-      final data = doc.data();
-
-      if ((data['userId'] ?? '').toString() == demoCustomerId) continue;
+    for (final data in orders) {
+      if (!includeDemo && (data['userId'] ?? '').toString() == demoCustomerId) {
+        continue;
+      }
       if ((data['status'] ?? '').toString() == cancelledStatus) continue;
 
       final rawItems = (data['items'] as List<dynamic>?) ?? const <dynamic>[];
@@ -93,7 +142,7 @@ class OrderTrainingData {
       if (items.isEmpty) continue;
 
       transactions.add(items);
-      orderDates.add((data['createdAt'] as Timestamp?)?.toDate());
+      orderDates.add(_parseOrderDate(data['createdAt']));
 
       final sorted = items.toList()..sort();
 
@@ -122,6 +171,13 @@ class OrderTrainingData {
     );
   }
 
+  static DateTime? _parseOrderDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+
   /// Builds the same data from the aggregate document the admin rebuild
   /// saves as `stats/order_signals`.
   ///
@@ -141,7 +197,8 @@ class OrderTrainingData {
 
       final items = <String>{};
 
-      for (final rawId in (rawOrder['items'] as List<dynamic>?) ?? const <dynamic>[]) {
+      for (final rawId
+          in (rawOrder['items'] as List<dynamic>?) ?? const <dynamic>[]) {
         final id = rawId.toString().trim();
 
         if (id.isNotEmpty) items.add(id);
@@ -172,7 +229,8 @@ class OrderTrainingData {
 
     final productNames = <String, String>{};
 
-    final rawNames = (map['productNames'] as Map<dynamic, dynamic>?) ?? const {};
+    final rawNames =
+        (map['productNames'] as Map<dynamic, dynamic>?) ?? const {};
 
     rawNames.forEach((key, value) {
       final id = key.toString();
@@ -244,10 +302,7 @@ class OrderTrainingData {
 
   /// What usually gets ordered together with [currentIds], strongest
   /// first: productId -> confidence.
-  Map<String, double> suggestionsFor(
-    Set<String> currentIds, {
-    int limit = 20,
-  }) {
+  Map<String, double> suggestionsFor(Set<String> currentIds, {int limit = 20}) {
     if (currentIds.isEmpty) return const <String, double>{};
 
     final best = <String, double>{};

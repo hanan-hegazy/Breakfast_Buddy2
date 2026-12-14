@@ -38,8 +38,9 @@ void main() {
   group('OrderTrainingData aggregate document', () {
     test('round trips the pairs, the dates and the names', () {
       final original = sample();
-      final restored =
-          OrderTrainingData.fromAggregateMap(original.toAggregateMap());
+      final restored = OrderTrainingData.fromAggregateMap(
+        original.toAggregateMap(),
+      );
 
       expect(restored.orderCount, original.orderCount);
       expect(restored.itemCounts, original.itemCounts);
@@ -87,5 +88,72 @@ void main() {
         0,
       );
     });
+  });
+
+  group('OrderTrainingData order filtering and demo fallback', () {
+    Map<String, dynamic> makeOrder({
+      required String userId,
+      String status = 'delivered',
+      List<String> productIds = const <String>['prod_croissant', 'prod_tea'],
+    }) {
+      return <String, dynamic>{
+        'userId': userId,
+        'status': status,
+        'createdAt': now.toIso8601String(),
+        'items': <Map<String, dynamic>>[
+          for (final id in productIds)
+            <String, dynamic>{'productId': id, 'productName': id},
+        ],
+      };
+    }
+
+    test('skips cancelled orders and demo orders when real orders exist', () {
+      final data = OrderTrainingData.fromOrderMaps(<Map<String, dynamic>>[
+        makeOrder(userId: 'cust_1', status: 'delivered'),
+        makeOrder(
+          userId: 'cust_2',
+          status: 'cancelled',
+          productIds: const <String>['prod_donut'],
+        ),
+        makeOrder(
+          userId: OrderTrainingData.demoCustomerId,
+          status: 'delivered',
+          productIds: const <String>['prod_feteer', 'prod_foul'],
+        ),
+      ]);
+
+      expect(data.orderCount, 1);
+      expect(data.includesDemoOrders, isFalse);
+      expect(data.itemCounts.containsKey('prod_donut'), isFalse);
+      expect(data.itemCounts.containsKey('prod_feteer'), isFalse);
+    });
+
+    test(
+      'falls back to non-cancelled demo orders when no real orders exist',
+      () {
+        final data = OrderTrainingData.fromOrderMaps(<Map<String, dynamic>>[
+          makeOrder(
+            userId: OrderTrainingData.demoCustomerId,
+            status: 'delivered',
+            productIds: const <String>['prod_croissant', 'prod_feteer'],
+          ),
+          makeOrder(
+            userId: OrderTrainingData.demoCustomerId,
+            status: 'delivered',
+            productIds: const <String>['prod_croissant', 'prod_feteer'],
+          ),
+          makeOrder(
+            userId: OrderTrainingData.demoCustomerId,
+            status: 'cancelled',
+            productIds: const <String>['prod_donut'],
+          ),
+        ]);
+
+        expect(data.orderCount, 2);
+        expect(data.includesDemoOrders, isTrue);
+        expect(data.pairCount('prod_croissant', 'prod_feteer'), 2);
+        expect(data.itemCounts.containsKey('prod_donut'), isFalse);
+      },
+    );
   });
 }

@@ -6,8 +6,9 @@ never reads the whole `orders` collection on the customer's device.
 | Where | What | Who writes it |
 | --- | --- | --- |
 | `stats/item_pairs` | One document: for every product, the products usually ordered with it (count, confidence, lift). | Admin, from **Profile → Rebuild recommendations** |
+| `stats/order_signals` | One document: anonymized orders (`items`, `at`, `productNames`) so customers never read the `orders` collection. | Admin, from **Profile → Rebuild recommendations** |
 | `rec_events` | One document per impression, click or add to cart on a recommendation surface. | The customer's device, best effort |
-| `ratings` | One document per customer and product, with 1 to 5 stars. | The customer's device, best effort |
+| `ratings` | One document per customer and product (`{uid}_{productId}`), with 1 to 5 stars. | The customer's device, best effort |
 | `products` | `ratingSum`, `ratingCount`, `ratingAvg` kept up to date. | Same write as the rating; the admin rebuild also recomputes them |
 
 ## What has to exist in Firestore
@@ -19,45 +20,18 @@ be created by hand.
 
 ### Rules
 
-The app has no `firestore.rules` in the repository, so the rules live in the
-Firebase console. These three collections are new, and until the rules know
-about them every write is refused. Nothing breaks when that happens: the
-"goes well with" rows stay hidden, no events are recorded, and a star tap
-shows "Could not save your rating."
+The security rules live in `firestore.rules` in the repository root and must be
+deployed to the Firebase project:
 
-One way to write them (adjust `isAdmin()` to whatever the project already uses):
-
+```bash
+firebase deploy --only firestore --project breakfast-buddy-174f1
 ```
-match /rec_events/{eventId} {
-  allow create: if request.auth != null
-                && request.resource.data.userId == request.auth.uid;
-  allow read: if isAdmin();
-  allow update, delete: if false;
-}
 
-match /ratings/{ratingId} {
-  allow read: if request.auth != null;
-  allow create, update: if request.auth != null
-                        && request.resource.data.userId == request.auth.uid;
-  allow delete: if isAdmin();
-}
-
-match /stats/{document} {
-  allow read: if request.auth != null;
-  allow write: if isAdmin();
-}
-
-// The rating writes also touch the product document. If products stay
-// admin-only, that write is refused and the rating is still saved on its
-// own; run Rebuild recommendations afterwards to move the averages.
-match /products/{productId} {
-  allow read: if true;
-  allow write: if isAdmin()
-               || (request.auth != null
-                   && request.resource.data.diff(resource.data).affectedKeys()
-                        .hasOnly(['ratingSum', 'ratingCount', 'ratingAvg']));
-}
-```
+Until `firestore.rules` is deployed, writes to `stats/*`, `rec_events`,
+`ratings`, `users/{uid}/fcmTokens`, and product rating fields may be refused
+depending on your existing console rules. Nothing crashes when recommendation
+writes are refused: the "goes well with" rows stay hidden, no events are
+recorded, and a star tap shows "Could not save your rating."
 
 ### Indexes
 
@@ -67,8 +41,10 @@ None are needed. The training read is a single-field order
 ## Running it
 
 1. Sign in as the admin, open **Profile**, tap **Rebuild recommendations**.
-   It rebuilds `stats/item_pairs` from the newest 500 orders (cancelled and
-   demo orders are skipped) and recomputes the product rating averages.
+   It rebuilds `stats/item_pairs` and `stats/order_signals` from the newest 500
+   orders (cancelled orders are skipped; demo orders are excluded whenever real
+   orders exist, and used only as a fallback on fresh demo databases with no
+   real orders yet) and recomputes the product rating averages.
 2. The customer app then shows "Goes well with this" on a product page and
    "Complete your breakfast" in the cart, both read from that one document.
 3. Rows stay hidden until the document exists and has at least one pair seen

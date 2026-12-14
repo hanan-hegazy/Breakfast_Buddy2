@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import 'package:breakfast_buddy/core/constants/app_colors.dart';
+import 'package:breakfast_buddy/core/services/favorites_service.dart';
 import 'package:breakfast_buddy/models/product_model.dart';
 import 'package:breakfast_buddy/providers/cart_provider.dart';
 import 'package:breakfast_buddy/User_pages/cart_screen.dart';
@@ -20,16 +21,72 @@ class ProductDetailsScreen extends StatefulWidget {
 }
 
 class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
+  final FavoritesService _favoritesService = FavoritesService();
+
   int quantity = 1;
   bool isFavorite = false;
   bool isAddingToCart = false;
 
+  @override
+  void initState() {
+    super.initState();
+    _loadFavoriteState();
+  }
+
+  Future<void> _loadFavoriteState() async {
+    try {
+      final saved = await _favoritesService.isFavorite(widget.product.id);
+
+      if (!mounted) return;
+
+      setState(() {
+        isFavorite = saved;
+      });
+    } catch (_) {
+      // Keep default state if favorites cannot be read.
+    }
+  }
+
+  Future<void> _toggleFavorite() async {
+    setState(() {
+      isFavorite = !isFavorite;
+    });
+
+    try {
+      final saved = await _favoritesService.toggleFavorite(widget.product);
+
+      if (!mounted) return;
+
+      if (saved != isFavorite) {
+        setState(() {
+          isFavorite = saved;
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() {
+        isFavorite = !isFavorite;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
   double get totalPrice => widget.product.price * quantity;
 
   String get categoryName {
-    return widget.product.categoryId == 'sweet'
+    final sub = widget.product.subCategory.trim();
+    if (sub.isNotEmpty) return sub;
+
+    return widget.product.categoryId.toLowerCase().contains('sweet')
         ? 'Sweet Breakfast'
-        : 'Savory Breakfast';
+        : 'Breakfast';
   }
 
   void increaseQuantity() {
@@ -119,11 +176,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         actions: [
           // Favorite Icon
           IconButton(
-            onPressed: () {
-              setState(() {
-                isFavorite = !isFavorite;
-              });
-            },
+            onPressed: _toggleFavorite,
             icon: Icon(
               isFavorite ? Icons.favorite : Icons.favorite_border,
               color: AppColors.orange,
@@ -220,24 +273,65 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Category
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.peach,
-                      borderRadius: BorderRadius.circular(30),
-                    ),
-                    child: Text(
-                      categoryName,
-                      style: GoogleFonts.plusJakartaSans(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.secondaryText,
+                  // Category & Rating
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.peach,
+                            borderRadius: BorderRadius.circular(30),
+                          ),
+                          child: Text(
+                            categoryName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.plusJakartaSans(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.secondaryText,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                      if (product.ratingCount > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.softCream,
+                            borderRadius: BorderRadius.circular(30),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.star,
+                                size: 15,
+                                color: AppColors.honey,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '${product.ratingAvg.toStringAsFixed(1)} (${product.ratingCount})',
+                                style: GoogleFonts.plusJakartaSans(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.primaryBrown,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
 
                   const SizedBox(height: 18),

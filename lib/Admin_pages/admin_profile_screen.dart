@@ -164,7 +164,8 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
     });
 
     try {
-      final stats = await RecommendationStatsService().rebuild();
+      final statsService = RecommendationStatsService.instance;
+      final stats = await statsService.rebuild();
 
       // The rating averages are a second, independent number: a failure
       // there must not hide the pairs that were just written.
@@ -184,11 +185,14 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
       final ratings = rated < 0
           ? 'the ratings could not be read'
           : '$rated products re-rated';
+      final sourceLabel = statsService.lastRebuildUsedDemoOrders
+          ? 'demo orders'
+          : 'orders';
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Rebuilt from ${stats.orderCount} orders: $pairs, $ratings.',
+            'Rebuilt from ${stats.orderCount} $sourceLabel: $pairs, $ratings.',
           ),
           behavior: SnackBarBehavior.floating,
         ),

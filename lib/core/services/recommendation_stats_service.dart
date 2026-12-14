@@ -10,6 +10,15 @@ import 'package:breakfast_buddy/core/services/order_training_data.dart';
 /// collection, and the rebuild runs from the admin dashboard, so nothing
 /// here depends on a deployed Cloud Function.
 class RecommendationStatsService {
+  RecommendationStatsService._();
+
+  /// Shared instance so the 10-minute cache persists across screens and
+  /// reflects admin rebuilds immediately.
+  static final RecommendationStatsService instance =
+      RecommendationStatsService._();
+
+  factory RecommendationStatsService() => instance;
+
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
   static const String collection = 'stats';
@@ -25,6 +34,9 @@ class RecommendationStatsService {
   ItemPairStats? _cached;
   DateTime? _cachedAt;
   Future<ItemPairStats?>? _inFlight;
+  bool _lastRebuildUsedDemoOrders = false;
+
+  bool get lastRebuildUsedDemoOrders => _lastRebuildUsedDemoOrders;
 
   DocumentReference<Map<String, dynamic>> get _statsDocument {
     return _firestore.collection(collection).doc(document);
@@ -89,16 +101,16 @@ class RecommendationStatsService {
 
     // The same training data, minus anything about a customer, so the rail
     // can score for everyone without reading the orders collection.
-    await _firestore
-        .collection(collection)
-        .doc(signalsDocument)
-        .set(<String, dynamic>{
-      ...training.toAggregateMap(),
-      'generatedAt': FieldValue.serverTimestamp(),
-    });
+    await _firestore.collection(collection).doc(signalsDocument).set(
+      <String, dynamic>{
+        ...training.toAggregateMap(),
+        'generatedAt': FieldValue.serverTimestamp(),
+      },
+    );
 
     _cached = stats;
     _cachedAt = DateTime.now();
+    _lastRebuildUsedDemoOrders = training.includesDemoOrders;
 
     return stats;
   }

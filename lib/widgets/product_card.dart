@@ -103,6 +103,40 @@ class _ProductCardState extends State<ProductCard> {
                     child: AppImage(imageUrl: product.imageUrl),
                   ),
                 ),
+                if (product.ratingCount > 0)
+                  Positioned(
+                    top: 9,
+                    left: 9,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.white.withOpacity(0.94),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.star,
+                            size: 13,
+                            color: AppColors.honey,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            product.ratingAvg.toStringAsFixed(1),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.primaryBrown,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 Positioned(
                   top: 9,
                   right: 9,
